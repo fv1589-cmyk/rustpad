@@ -1,0 +1,22 @@
+[package]
+name = "rustpad"
+version = "0.1.0"
+edition = "2021"
+description = "A Notepad++-style text editor written in Rust — fast as fuck."
+
+[dependencies]
+arboard = { version = "3", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+eframe = "0.26"
+egui = "0.26"
+image = { version = "0.24", default-features = false, features = ["png"] }
+memchr = "2"
+rfd = "0.14"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
