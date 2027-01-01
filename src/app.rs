@@ -16,6 +16,7 @@ use egui::{
     ViewportCommand, Window,
 };
 
+use crate::config;
 use crate::document::{floor_char_boundary, Document};
 use crate::encoding::{count_lossy, Encoding};
 use crate::grep::{self, GrepMsg, GrepRequest, Hit, MAX_HITS};
@@ -810,13 +811,16 @@ impl RustpadApp {
         }
         let active = tabs.len() - 1;
         tabs[active].focus_editor = true;
+        // Persisted view toggles; a missing or corrupt settings file falls
+        // back to the defaults (wrap on, hidden off, separators on).
+        let view = config::load();
         let mut app = Self {
             tabs,
             active,
             char_w: None,
-            word_wrap: true,
-            show_hidden: false,
-            line_separators: true,
+            word_wrap: view.word_wrap,
+            show_hidden: view.show_hidden,
+            line_separators: view.line_separators,
             grep_open,
             grep_root,
             grep_query: String::new(),
@@ -843,6 +847,15 @@ impl RustpadApp {
 
     fn flash(&mut self, msg: impl Into<String>) {
         self.flash = Some((msg.into(), Instant::now()));
+    }
+
+    /// Writes the current view toggles to the settings file (best-effort).
+    fn persist_view(&self) {
+        config::save(&config::ViewSettings {
+            word_wrap: self.word_wrap,
+            show_hidden: self.show_hidden,
+            line_separators: self.line_separators,
+        });
     }
 
     fn editor_focused(&self) -> bool {
@@ -2539,16 +2552,19 @@ impl RustpadApp {
                 self.word_wrap = !self.word_wrap;
                 let state = if self.word_wrap { "on" } else { "off" };
                 self.flash(format!("Word wrap {state}"));
+                self.persist_view();
             }
             Some(MenuAct::ToggleHidden) => {
                 self.show_hidden = !self.show_hidden;
                 let state = if self.show_hidden { "on" } else { "off" };
                 self.flash(format!("Hidden characters {state}"));
+                self.persist_view();
             }
             Some(MenuAct::ToggleSeparators) => {
                 self.line_separators = !self.line_separators;
                 let state = if self.line_separators { "on" } else { "off" };
                 self.flash(format!("Line separators {state}"));
+                self.persist_view();
             }
             Some(MenuAct::SetEncoding(e)) => {
                 // Compute first: `t` below borrows tabs mutably and flash() borrows self.

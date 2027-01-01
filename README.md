@@ -21,7 +21,7 @@ MIT licensed · Rust edition 2021 · Linux (X11) focused
   (including its EOL) when there is none.
 - Word-wise navigation and deletion (`Ctrl`+arrows, `Ctrl`+Home/End, `Ctrl`+Backspace).
 
-### Views — View menu toggles (session-only)
+### Views — View menu toggles (persisted)
 | Toggle | Default | What it does |
 |---|---|---|
 | **Word Wrap** | on | Soft-wraps long lines; the buffer itself is never touched. |
@@ -29,7 +29,9 @@ MIT licensed · Rust edition 2021 · Linux (X11) focused
 | **Line Separators** | on | A faint rule at every doc-line end (ruled paper) so the eye can track lines; soft-wrapped continuations stay clean. |
 
 Each toggle keeps its menu open for repeated flipping and confirms with a status flash
-(e.g. *“Line separators off”*).
+(e.g. *“Line separators off”*). Toggles persist across sessions as plain key=value text in
+`$XDG_CONFIG_HOME/rustpad/settings.conf` (falling back to `~/.config/…`) — delete the file
+anytime to return to defaults.
 
 ### Search & grep
 - **Find / Replace strip** (`Ctrl+F` / `Ctrl+H`) with match highlighting, hit counts and
@@ -131,12 +133,12 @@ src/
   encoding.rs    UTF-8 / ANSI (CP-1252) / UTF-16 decode+encode, BOM detection, lossy counts
   grep.rs        recursive directory search (background-thread request/message protocol)
   highlight.rs   per-extension scanner: keywords/strings/comments/numbers with line carry
+  config.rs      view-toggle persistence — key=value settings in the XDG config dir
   bench.rs       the headless performance suite behind --bench
 ```
 
 ## Current limitations
 - **Dark theme only** — the palette is hardcoded; no theme switching yet.
-- **No settings persistence** — view toggles reset each session by design (so far).
 - Input/focus diagnostics echo `[dbg] …` lines to stderr only when `RUSTPAD_DEBUG` is set to a
   truthy value (`1`, `true`, `yes`, or `on`; silent by default).
 

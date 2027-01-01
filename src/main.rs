@@ -5,6 +5,7 @@
 
 mod app;
 mod bench;
+mod config;
 mod document;
 mod encoding;
 mod grep;
