@@ -48,6 +48,11 @@ pub struct Document {
     pub edit_version: u64,
     /// True while a run of typed characters is being coalesced into one undo entry.
     typing_group: bool,
+    /// Optional binary data for hex/bin views.
+    pub binary: Option<Vec<u8>>,
+    /// Byte offset of the pending mutation, set by mutators so `after_edit`
+    /// can patch the line index instead of rescanning the whole document.
+    edit_mark: Option<usize>,
 }
 
 /// Floor a byte offset down to the nearest char boundary.
@@ -76,6 +81,8 @@ impl Document {
             redo: Vec::new(),
             edit_version: 1,
             typing_group: false,
+            binary: None,
+            edit_mark: None,
         }
     }
 
@@ -85,6 +92,7 @@ impl Document {
         let mut doc = Self::from_text(text);
         doc.encoding = enc;
         doc.path = Some(path.to_path_buf());
+        doc.binary = None;
         Ok(doc)
     }
 
@@ -104,6 +112,8 @@ impl Document {
             redo: Vec::new(),
             edit_version: 1,
             typing_group: false,
+            binary: None,
+            edit_mark: None,
         }
     }
 
@@ -119,6 +129,34 @@ impl Document {
     /// only runs on mutation, and rendering never touches it directly.
     pub fn rebuild_index(&mut self) {
         self.line_starts = build_line_starts(&self.text);
+    }
+
+    /// Record the byte offset of an upcoming mutation so `after_edit` can
+    /// patch the line index instead of rescanning the whole document.
+    pub fn mark_edit(&mut self, at: usize) {
+        self.edit_mark = Some(at);
+    }
+
+    /// Patch `line_starts` after a mutation at byte offset `a`: keep every old
+    /// line start below `a`, then rescan the tail of the new text for breaks.
+    /// Costs O(text.len() - a) instead of the full rescan in `rebuild_index`.
+    fn patch_index_from(&mut self, a: usize) {
+        let mut starts: Vec<usize> = self
+            .line_starts
+            .iter()
+            .copied()
+            .take_while(|&s| s < a)
+            .collect();
+        if a == 0 {
+            starts.push(0);
+        }
+        let from = a.saturating_sub(1);
+        for (i, b) in self.text[from..].bytes().enumerate() {
+            if b == b'\n' {
+                starts.push(from + i + 1);
+            }
+        }
+        self.line_starts = starts;
     }
 
     pub fn line_start(&self, i: usize) -> usize {
@@ -218,6 +256,21 @@ impl Document {
                 out.push(i..i + nlen);
                 from = i + nlen.max(1);
             }
+        } else if self.text.is_ascii() && needle.is_ascii() {
+            // ASCII fast path: byte-level scanning skips the Vec<char>
+            // collection the general path needs (common for source files).
+            let hay = self.text.as_bytes();
+            let ndl = needle.as_bytes();
+            let nlen = ndl.len();
+            let mut i = 0;
+            while i + nlen <= hay.len() {
+                if hay[i..i + nlen].eq_ignore_ascii_case(ndl) {
+                    out.push(i..i + nlen);
+                    i += nlen;
+                } else {
+                    i += 1;
+                }
+            }
         } else {
             let hay: Vec<char> = self.text.chars().collect();
             let ndl: Vec<char> = needle.chars().collect();
@@ -274,13 +327,17 @@ impl Document {
     pub fn after_edit(&mut self) {
         self.edit_version = self.edit_version.wrapping_add(1);
         self.dirty = true;
-        self.rebuild_index();
+        match self.edit_mark.take() {
+            Some(a) => self.patch_index_from(a),
+            None => self.rebuild_index(),
+        }
     }
 
     /// Replace the current selection (or insert at caret) with `s`.
     pub fn replace_selection(&mut self, s: &str) {
         let (a, b) = self.selection_range();
         self.text.replace_range(a..b, s);
+        self.mark_edit(a);
         self.cursor = floor_char_boundary(&self.text, a + s.len());
         self.anchor = None;
     }
@@ -302,6 +359,7 @@ impl Document {
         let (a, b) = self.selection_range();
         if a != b {
             self.text.replace_range(a..b, "");
+            self.mark_edit(a);
             self.cursor = a;
             self.anchor = None;
         } else if a > 0 {
@@ -312,6 +370,7 @@ impl Document {
                 del = a - 2;
             }
             self.text.replace_range(del..a, "");
+            self.mark_edit(del);
             self.cursor = del;
             self.anchor = None;
         } else {
@@ -325,10 +384,12 @@ impl Document {
         let (a, b) = self.selection_range();
         if a != b {
             self.text.replace_range(a..b, "");
+            self.mark_edit(a);
             self.cursor = a;
             self.anchor = None;
         } else if b < self.text.len() {
             self.text.replace_range(b..b + 1, "");
+            self.mark_edit(b);
             self.cursor = a;
             self.anchor = None;
         } else {
@@ -343,6 +404,7 @@ impl Document {
         let (a, b) = self.selection_range();
         if a != b {
             self.text.replace_range(a..b, "");
+            self.mark_edit(a);
             self.cursor = a;
             self.anchor = None;
             self.after_edit();
@@ -366,6 +428,7 @@ impl Document {
             return;
         }
         self.text.replace_range(start..pos, "");
+        self.mark_edit(start);
         self.cursor = start;
         self.anchor = None;
         self.after_edit();
@@ -490,7 +553,8 @@ fn find_substr(hay: &str, needle: &str, from: usize) -> Option<usize> {
 }
 
 fn eq_ignore_case(a: char, b: char) -> bool {
-    a.to_lowercase().eq(b.to_lowercase())
+    // Fast path: equal chars skip the two lowercase allocations.
+    a == b || a.to_lowercase().eq(b.to_lowercase())
 }
 
 fn build_line_starts(text: &str) -> Vec<usize> {
@@ -648,5 +712,53 @@ mod tests {
         assert_eq!(d.undo.len(), 1);
         d.compact(0); // requests zero, but we keep at least one
         assert_eq!(d.undo.len(), 1, "compact ensures minimum of 1 entry");
+    }
+
+    /// The incremental line-index patch must always agree with a full rebuild.
+    #[test]
+    fn patch_index_matches_full_rebuild() {
+        let check = |d: &Document| assert_eq!(d.line_starts, build_line_starts(&d.text));
+
+        // Insert a newline mid-line.
+        let mut d = Document::from_text("alpha\nbeta".into());
+        d.cursor = 3;
+        d.insert_str("\nX");
+        assert_eq!(d.text, "alp\nXha\nbeta");
+        check(&d);
+
+        // Delete a newline (merge two lines).
+        let mut d = Document::from_text("alpha\nbeta".into());
+        d.cursor = 6;
+        d.delete_back(); // removes the '\n' at index 5
+        assert_eq!(d.text, "alphabeta");
+        check(&d);
+
+        // Edit at offset 0.
+        let mut d = Document::from_text("alpha\nbeta".into());
+        d.cursor = 0;
+        d.insert_str(">");
+        assert_eq!(d.text, ">alpha\nbeta");
+        check(&d);
+
+        // Replace the whole document with multi-line text.
+        let mut d = Document::from_text("alpha\nbeta".into());
+        d.select_all();
+        d.insert_str("x\ny\nz");
+        assert_eq!(d.text, "x\ny\nz");
+        check(&d);
+
+        // CRLF unit deletion via backspace.
+        let mut d = Document::from_text("alpha\r\nbeta".into());
+        d.cursor = 7; // just past the \r\n
+        d.delete_back();
+        assert_eq!(d.text, "alphabeta");
+        check(&d);
+
+        // Word deletion in the middle of a multi-line document.
+        let mut d = Document::from_text("one two\nthree four".into());
+        d.cursor = 9;
+        d.delete_word_back();
+        assert_eq!(d.text, "one two\nhree four");
+        check(&d);
     }
 }

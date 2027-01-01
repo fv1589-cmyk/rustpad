@@ -1,0 +1,6 @@
+# Build artifacts and generated data — never commit these again.
+/target
+/bench
+
+# Archive of the pre-promotion (original) version.
+/rustpad-original

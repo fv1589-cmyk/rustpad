@@ -56,8 +56,8 @@ fn main() -> eframe::Result<()> {
     let listener = spawn_ipc_listener(tx);
 
     let icon_img = image::load_from_memory(ICON_PNG)
-        .expect("decode icon.png")
-        .to_rgba8();
+        .map(|img| img.to_rgba8())
+        .unwrap_or_else(|_| image::RgbaImage::new(1, 1));
     let (icon_w, icon_h) = icon_img.dimensions();
     let icon_rgba = icon_img.into_raw();
     let options = eframe::NativeOptions {
@@ -115,10 +115,18 @@ fn spawn_ipc_listener(tx: std::sync::mpsc::Sender<Vec<PathBuf>>) -> Option<UnixL
     std::thread::spawn(move || {
         use std::io::Read;
         for stream in thread_listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut payload = String::new();
-            if stream.read_to_string(&mut payload).is_err() {
+            let Ok(stream) = stream else { continue };
+            const IPC_MAX_PAYLOAD: usize = 1 << 20; // 1 MiB
+            let mut payload = String::with_capacity(IPC_MAX_PAYLOAD);
+            if stream
+                .take(IPC_MAX_PAYLOAD as u64)
+                .read_to_string(&mut payload)
+                .is_err()
+            {
                 continue;
+            }
+            if payload.len() >= IPC_MAX_PAYLOAD {
+                continue; // skip truncated/payload-at-cap
             }
             let paths: Vec<PathBuf> = payload
                 .split('\0')

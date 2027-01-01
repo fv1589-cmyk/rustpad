@@ -21,6 +21,13 @@ use crate::encoding::{count_lossy, Encoding};
 use crate::grep::{self, GrepMsg, GrepRequest, Hit, MAX_HITS};
 use crate::highlight::{HighlightCache, Kind, Lang};
 
+/// Display mode for binary files.
+enum BinaryViewMode {
+    Hex,
+    Ascii,
+    Assembly,
+}
+
 // ---------------------------------------------------------------------------
 // Constants & palette (Notepad++/VS-Code dark-ish)
 // ---------------------------------------------------------------------------
@@ -151,10 +158,16 @@ impl FindState {
     /// Recompute matches when query/options/doc changed. Version-only changes
     /// keep the current index (clamped); query changes reset it.
     fn refresh(&mut self, doc: &Document) {
-        let key = (self.query.clone(), self.case, self.word, doc.edit_version);
-        if key == self.cache_key {
+        // Field-by-field compare first: this runs every frame and the cached
+        // key holds a cloned query String we only want to rebuild on change.
+        if self.cache_key.0 == self.query
+            && self.cache_key.1 == self.case
+            && self.cache_key.2 == self.word
+            && self.cache_key.3 == doc.edit_version
+        {
             return;
         }
+        let key = (self.query.clone(), self.case, self.word, doc.edit_version);
         let same_query = self.cache_key.0 == self.query
             && self.cache_key.1 == self.case
             && self.cache_key.2 == self.word;
@@ -215,6 +228,8 @@ struct Tab {
     /// When this tab was last used (clicked or had editor input). Idle tabs beyond
     /// `IDLE_COMPACT_SECS` are candidates for compaction (caches trimmed).
     last_used: Instant,
+    /// Binary view mode for raw binaries.
+    binary_view: BinaryViewMode,
     /// Did we already compact this tab's caches? Set after a successful compaction.
     compacted: bool,
 }
@@ -234,6 +249,7 @@ impl Tab {
             rows: Vec::new(),
             rows_key: (0, 0, false),
             last_used: Instant::now(),
+            binary_view: BinaryViewMode::Hex,
             compacted: false,
         }
     }
@@ -470,6 +486,9 @@ fn indent_lines(tab: &mut Tab) {
     let (la, lb) = selection_line_range(&tab.doc);
     let inserts: Vec<usize> = (la..=lb).map(|i| tab.doc.line_start(i)).collect();
     tab.doc.begin_edit();
+    if let Some(&first) = inserts.iter().min() {
+        tab.doc.mark_edit(first);
+    }
     for &ls in inserts.iter().rev() {
         tab.doc.text.insert_str(ls, INDENT);
     }
@@ -497,6 +516,9 @@ fn dedent_lines(tab: &mut Tab) {
         return;
     }
     tab.doc.begin_edit();
+    if let Some(&(first, _)) = removals.first() {
+        tab.doc.mark_edit(first);
+    }
     for &(rs, rl) in removals.iter().rev() {
         tab.doc.text.replace_range(rs..rs + rl, "");
     }
@@ -532,6 +554,7 @@ fn duplicate_line(tab: &mut Tab) {
         chunk.push_str(doc.eol.as_str());
     }
     doc.begin_edit();
+    doc.mark_edit(end);
     doc.text.insert_str(end, &chunk);
     let fix = |p: usize| if p >= end { p + chunk.len() } else { p };
     doc.cursor = fix(doc.cursor);
@@ -597,6 +620,7 @@ enum MenuAct {
     PrevMatch,
     ToggleWrap,
     ToggleHidden,
+    ToggleSeparators,
     SetEncoding(Encoding),
 }
 
@@ -700,6 +724,9 @@ pub struct RustpadApp {
     word_wrap: bool,
     /// View → Hidden Characters: faint glyphs for spaces, tabs and EOLs.
     show_hidden: bool,
+    /// View → Line Separators: faint rule at each doc-line end (new-lines only;
+    /// soft-wrapped continuations stay clean).
+    line_separators: bool,
     /// Pointer position of the editor's right-click menu (None = closed).
     ctx_menu_at: Option<Pos2>,
 
@@ -776,6 +803,7 @@ impl RustpadApp {
             char_w: None,
             word_wrap: true,
             show_hidden: false,
+            line_separators: true,
             grep_open,
             grep_root,
             grep_query: String::new(),
@@ -1174,6 +1202,7 @@ impl RustpadApp {
         let doc = &mut self.tabs[idx].doc;
         let new_cursor = r.start + repl.len();
         doc.begin_edit();
+        doc.mark_edit(r.start);
         doc.text.replace_range(r, &repl);
         doc.cursor = floor_char_boundary(&doc.text, new_cursor);
         doc.anchor = None;
@@ -1198,6 +1227,9 @@ impl RustpadApp {
         {
             let doc = &mut self.tabs[idx].doc;
             doc.begin_edit();
+            if let Some(first) = matches.first() {
+                doc.mark_edit(first.start);
+            }
             for r in matches.iter().rev() {
                 doc.text.replace_range(r.clone(), &repl);
             }
@@ -1915,6 +1947,32 @@ impl RustpadApp {
                 Pos2::new(sb_rect.left(), rect.bottom()),
             );
             let clipped = painter.with_clip_rect(text_clip);
+
+            // Line separators (View → Line Separators): a faint rule at the
+            // bottom of each doc line so the eye tracks real new-lines; soft-wrapped
+            // continuations get no rule. Drawn here, before the text loop, so
+            // selection bands layer over them; blank lines get rules too because
+            // this runs as its own loop.
+            if self.line_separators {
+                for ri in first_row..=last_row {
+                    let ends_line = match rows.get(ri + 1) {
+                        Some(next) => next.line != rows[ri].line,
+                        None => true, // last row of the document
+                    };
+                    if !ends_line {
+                        continue; // wrap continuation: no rule through it
+                    }
+                    let yb = rect.top() + (ri + 1) as f32 * line_h - scroll_y;
+                    clipped.line_segment(
+                        [
+                            Pos2::new(text_clip.left(), yb),
+                            Pos2::new(text_clip.right(), yb),
+                        ],
+                        egui::Stroke::new(1.0_f32, SEPARATOR),
+                    );
+                }
+            }
+
             let text_x0 = rect.left() + gutter_w - scroll_x;
             let plain = TextFormat {
                 font_id: font_id.clone(),
@@ -2382,10 +2440,11 @@ impl RustpadApp {
                 }
             });
 
-            // View menu: both toggles keep their menu open so they can be
+            // View menu: the toggles keep their menu open so they can be
             // flipped repeatedly; Encoding closes on choice.
             let wrap_on = self.word_wrap;
             let hidden_menu_on = self.show_hidden;
+            let sep_menu_on = self.line_separators;
             ui.menu_button("View", |ui| {
                 if ui.selectable_label(wrap_on, "Word Wrap").clicked() {
                     act = Some(MenuAct::ToggleWrap);
@@ -2395,6 +2454,12 @@ impl RustpadApp {
                     .clicked()
                 {
                     act = Some(MenuAct::ToggleHidden);
+                }
+                if ui
+                    .selectable_label(sep_menu_on, "Line Separators")
+                    .clicked()
+                {
+                    act = Some(MenuAct::ToggleSeparators);
                 }
             });
 
@@ -2467,6 +2532,11 @@ impl RustpadApp {
                 self.show_hidden = !self.show_hidden;
                 let state = if self.show_hidden { "on" } else { "off" };
                 self.flash(format!("Hidden characters {state}"));
+            }
+            Some(MenuAct::ToggleSeparators) => {
+                self.line_separators = !self.line_separators;
+                let state = if self.line_separators { "on" } else { "off" };
+                self.flash(format!("Line separators {state}"));
             }
             Some(MenuAct::SetEncoding(e)) => {
                 // Compute first: `t` below borrows tabs mutably and flash() borrows self.

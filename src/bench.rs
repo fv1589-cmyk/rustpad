@@ -2,10 +2,10 @@
 //!
 //! Run with:  rustpad --bench [DIR]     (DIR defaults to ./bench)
 //!
-//! Generates a deterministic ladder of text files (1/10/20/50/100 MB with a
-//! planted search token) and times the operations the GUI exercises: open +
-//! decode, case-sensitive & insensitive search, replace-all, undo, save
-//! (re-encode), word-wrap row building, and a cross-file grep.
+//! Generates a deterministic ladder of text files (1 MB … 1 GB with a planted
+//! search token) and times the operations the GUI exercises: open + decode,
+//! case-sensitive & insensitive search, an edit burst (simulated typing),
+//! replace-all, undo, save (re-encode), word-wrap row building, and grep.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -13,9 +13,12 @@ use std::time::Instant;
 use crate::document::Document;
 use crate::grep::{self, GrepMsg, GrepRequest};
 
-const SIZES_MB: [usize; 5] = [1, 10, 20, 50, 100];
+const SIZES_MB: [usize; 7] = [1, 10, 20, 50, 100, 250, 1024];
 const NEEDLE: &str = "benchneedle";
 const WRAP_LIMIT: usize = 120; // columns for the word-wrap bench
+/// Byte budget of tail rescans for the edit-burst op, so the 1 GB tier stays
+/// quick: keystrokes ≈ BURST_BUDGET / (avg tail bytes), clamped to [8, 512].
+const BURST_BUDGET: usize = 512 * 1024 * 1024;
 
 /// One benchmark row: label + one timing (and optional hit count) per size.
 struct OpRow {
@@ -79,6 +82,7 @@ pub fn run(dir: &Path) {
     let mut r_open = OpRow::new("open (read+decode+index)");
     let mut r_scs = OpRow::new("search CS 'benchneedle'");
     let mut r_sci = OpRow::new("search CI 'the'");
+    let mut r_burst = OpRow::new("edit burst (type_text xN)");
     let mut r_repl = OpRow::new("replace-all (find+rewrite)");
     let mut r_undo = OpRow::new("undo (restore snapshot)");
     let mut r_save = OpRow::new("save (encode+write)");
@@ -103,6 +107,25 @@ pub fn run(dir: &Path) {
         let ci = doc.find_all("the", false);
         r_sci.times.push(t.elapsed().as_secs_f64());
         r_sci.hits.push(ci.len());
+
+        // Edit burst: N single-char inserts spread across the document via
+        // type_text, mirroring real typing. Exercises the incremental index
+        // path (mark_edit + patch_index_from) where available; the budget
+        // caps tail-rescan work so even 1 GB tiers stay quick.
+        let n_lines = doc.line_count();
+        let burst = (BURST_BUDGET / (doc.text.len() / 2 + 1)).clamp(8, 512);
+        let t = Instant::now();
+        for k in 0..burst {
+            // Spread inserts evenly across the whole document so each patch
+            // rescans only ~half the text on average (worst case: the tail).
+            let pos = doc.line_start(k * n_lines / burst);
+            doc.cursor = pos;
+            doc.anchor = None;
+            doc.type_text("x");
+        }
+        r_burst.times.push(t.elapsed().as_secs_f64());
+        r_burst.hits.push(burst);
+        doc.undo(); // restore pre-burst state (one coalesced undo entry)
 
         // Replace All: mirrors RustpadApp::replace_all (search + reverse-order
         // rewrite + index rebuild), timed as the whole user-perceived action.
@@ -142,7 +165,9 @@ pub fn run(dir: &Path) {
     }
 
     // ---- table ---------------------------------------------------------------
-    let rows: Vec<&OpRow> = vec![&r_open, &r_scs, &r_sci, &r_repl, &r_undo, &r_save, &r_wrap];
+    let rows: Vec<&OpRow> = vec![
+        &r_open, &r_scs, &r_sci, &r_burst, &r_repl, &r_undo, &r_save, &r_wrap,
+    ];
     let w = rows.iter().map(|r| r.label.len()).max().unwrap_or(12);
     println!("{:<w$}", "op");
     for mb in SIZES_MB {
@@ -193,13 +218,22 @@ pub fn run(dir: &Path) {
         }
     }
     let secs = t.elapsed().as_secs_f64();
-    let total_mb: f64 = SIZES_MB.iter().map(|m| *m as f64).sum();
+    // grep skips files >32 MB (MAX_FILE_BYTES), so only the small tiers of
+    // the ladder actually contribute to throughput.
+    const GREP_MAX_MB: usize = 32;
+    let grepped_mb: f64 = SIZES_MB
+        .iter()
+        .filter(|&&m| m <= GREP_MAX_MB)
+        .map(|&m| m as f64)
+        .sum();
     println!(
-        "  grep CS across all files: {} hits in {} file(s) — {:.2} s ({:.0} MB/s)",
+        "  grep CS, files <= {} MB ({} MB scanned): {} hits in {} file(s) — {:.2} s ({:.0} MB/s)",
+        GREP_MAX_MB,
+        grepped_mb as usize,
         hits,
         files_seen,
         secs,
-        total_mb / secs.max(1e-9)
+        grepped_mb / secs.max(1e-9)
     );
     println!();
     println!("(single timed run per op; page cache warm after first pass)");

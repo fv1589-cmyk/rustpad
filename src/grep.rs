@@ -137,9 +137,16 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
 
 /// Scan one file. Binary sniff via NUL in the first 8KB; per-line memmem search.
 fn scan_file(req: &GrepRequest, path: &Path, hits: &mut Vec<Hit>) {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return, // unreadable: skip silently (Notepad++ does too)
+    };
+    if meta.len() > MAX_FILE_BYTES {
+        return; // oversized: skip silently (Notepad++ does too)
+    }
     let bytes = match std::fs::read(path) {
-        Ok(b) if b.len() as u64 <= MAX_FILE_BYTES => b,
-        _ => return, // unreadable or oversized: skip silently (Notepad++ does too)
+        Ok(b) => b,
+        Err(_) => return, // unreadable: skip silently (Notepad++ does too)
     };
     // Binary sniff.
     let sniff_len = bytes.len().min(8192);
@@ -158,13 +165,14 @@ fn scan_file(req: &GrepRequest, path: &Path, hits: &mut Vec<Hit>) {
         let line = strip_cr(line_bytes);
         if !line.is_empty() {
             let found = find_in_line(req, line, &needle_lower, ci_ascii);
-            let clipped = clip_line(&String::from_utf8_lossy(line));
+            let lossy = String::from_utf8_lossy(line);
+            let clipped = clip_line(&lossy);
             for (start, _) in found {
                 hits.push(Hit {
                     path: path.to_path_buf(),
                     line: line_idx,
                     col: start,
-                    line_text: clipped.clone(),
+                    line_text: clipped.to_string(),
                 });
                 if hits.len() >= MAX_HITS {
                     return;
@@ -183,13 +191,13 @@ fn strip_cr(line: &[u8]) -> &[u8] {
     }
 }
 
-fn clip_line(s: &str) -> String {
+fn clip_line(s: &str) -> std::borrow::Cow<'_, str> {
     const MAX: usize = 300;
     if s.chars().count() <= MAX {
-        s.trim().to_string()
+        std::borrow::Cow::Borrowed(s.trim())
     } else {
         let clipped: String = s.chars().take(MAX).collect();
-        format!("{clipped}…")
+        std::borrow::Cow::Owned(format!("{clipped}…"))
     }
 }
 
