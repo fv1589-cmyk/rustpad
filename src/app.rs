@@ -482,6 +482,11 @@ fn selection_line_range(doc: &Document) -> (usize, usize) {
     (la, lb.max(la))
 }
 
+/// Debug gate: set RUSTPAD_DEBUG=1 to echo [dbg] input/focus diagnostics to stderr.
+fn dbg_on() -> bool {
+    std::env::var_os("RUSTPAD_DEBUG").is_some()
+}
+
 fn indent_lines(tab: &mut Tab) {
     let (la, lb) = selection_line_range(&tab.doc);
     let inserts: Vec<usize> = (la..=lb).map(|i| tab.doc.line_start(i)).collect();
@@ -1344,23 +1349,25 @@ impl RustpadApp {
     }
 
     fn editor_keys(&mut self, idx: usize, ctx: &Context, events: &[Event], page_lines: usize) {
-        for ev in events {
-            match ev {
-                Event::Key {
-                    key,
-                    modifiers,
-                    pressed,
-                    ..
-                } => {
-                    eprintln!(
-                        "[dbg] key {:?} pressed={} mods={:?}",
-                        key, pressed, modifiers
-                    );
+        if dbg_on() {
+            for ev in events {
+                match ev {
+                    Event::Key {
+                        key,
+                        modifiers,
+                        pressed,
+                        ..
+                    } => {
+                        eprintln!(
+                            "[dbg] key {:?} pressed={} mods={:?}",
+                            key, pressed, modifiers
+                        );
+                    }
+                    Event::Text(s) => eprintln!("[dbg] text {:?}", s),
+                    Event::Paste(s) => eprintln!("[dbg] paste {:?}", s),
+                    Event::WindowFocused(f) => eprintln!("[dbg] window focused {}", f),
+                    _ => {}
                 }
-                Event::Text(s) => eprintln!("[dbg] text {:?}", s),
-                Event::Paste(s) => eprintln!("[dbg] paste {:?}", s),
-                Event::WindowFocused(f) => eprintln!("[dbg] window focused {}", f),
-                _ => {}
             }
         }
         if !self.tabs[idx].focus_editor {
@@ -1419,19 +1426,16 @@ impl RustpadApp {
                         Key::Delete => t.doc.delete_forward(),
                         Key::Enter => t.doc.insert_newline(),
                         Key::Tab if !word_jump => {
-                            // Tab inserts only when Ctrl/Cmd is held, otherwise it is
-                            // handled by the editor‑tab navigation code above.
-                            if !(modifiers.ctrl || modifiers.mac_cmd) {
-                                continue;
-                            }
-                            eprintln!(
-                                "[dbg] Tab insert: mods={:?} focus_editor=true idx={}",
-                                modifiers, idx
-                            );
+                            // Bare Tab indents the caret or selected lines; Shift+Tab
+                            // dedents. Ctrl+Tab (word_jump) is handled by handle_app_keys
+                            // for tab cycling and must not also indent.
+                            let (la, lb) = selection_line_range(&t.doc);
                             if extend {
                                 dedent_lines(t);
-                            } else {
+                            } else if la < lb {
                                 indent_lines(t);
+                            } else {
+                                t.doc.type_text(INDENT);
                             }
                         }
                         _ => {}
@@ -1533,7 +1537,7 @@ impl RustpadApp {
         if let Some(id) = ctx.memory(|m| m.focus()) {
             if id != editor_id() {
                 if let Some(t) = self.tabs.get_mut(self.active) {
-                    if t.focus_editor {
+                    if dbg_on() && t.focus_editor {
                         eprintln!("[dbg] U1 focus_editor true -> false mem={:?}", id);
                     }
                     t.focus_editor = false;
@@ -1712,7 +1716,7 @@ impl RustpadApp {
             // the editor no longer has focus.
             self.tabs[idx].focus_editor = false;
         }
-        if before_fe != self.tabs[idx].focus_editor {
+        if before_fe != self.tabs[idx].focus_editor && dbg_on() {
             eprintln!(
                 "[dbg] focus_editor {} -> {} mem_focus={:?}",
                 before_fe, self.tabs[idx].focus_editor, mem_focus

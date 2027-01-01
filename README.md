@@ -93,6 +93,7 @@ Requirements: a Rust toolchain supporting edition 2021. The GUI dependencies (`e
 | `Ctrl+A` · `Ctrl+D` | Select all · Duplicate line (editor focus) |
 | `Ctrl+C` · `Ctrl+X` | Copy / cut — selection, or the whole line when there is none |
 | `Ctrl+Tab` · `Ctrl+Shift+Tab` | Cycle tabs |
+| `Tab` · `Shift+Tab` | Insert indent at caret (or indent a multi-line selection) · dedent current/selected lines |
 | Arrows · `Home`/`End` · `PageUp`/`PageDown` | Move caret (`Shift` extends the selection) |
 | `Ctrl+←`/`Ctrl+→` · `Ctrl+Home`/`Ctrl+End` · `Ctrl+Backspace` | Word-wise move · document extremes · delete word backwards |
 | `Esc` | Close context menu → close dialog → close find/replace strip (in that order) |
@@ -136,10 +137,8 @@ src/
 ## Current limitations
 - **Dark theme only** — the palette is hardcoded; no theme switching yet.
 - **No settings persistence** — view toggles reset each session by design (so far).
-- **Tab indentation isn't bound to a key**: the indent/dedent helpers exist, but bare `Tab`
-  is currently unbound (`Ctrl+Tab` cycles tabs). Wiring one up is a small change.
-- Editor events echo `[dbg] …` lines to stderr — handy when diagnosing input, noisy in a
-  terminal.
+- Input/focus diagnostics echo `[dbg] …` lines to stderr only when `RUSTPAD_DEBUG=1` is set
+  (silent by default).
 
 ## License
 
