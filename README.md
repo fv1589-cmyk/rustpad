@@ -137,8 +137,8 @@ src/
 ## Current limitations
 - **Dark theme only** — the palette is hardcoded; no theme switching yet.
 - **No settings persistence** — view toggles reset each session by design (so far).
-- Input/focus diagnostics echo `[dbg] …` lines to stderr only when `RUSTPAD_DEBUG=1` is set
-  (silent by default).
+- Input/focus diagnostics echo `[dbg] …` lines to stderr only when `RUSTPAD_DEBUG` is set to a
+  truthy value (`1`, `true`, `yes`, or `on`; silent by default).
 
 ## License
 

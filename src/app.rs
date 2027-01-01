@@ -482,9 +482,17 @@ fn selection_line_range(doc: &Document) -> (usize, usize) {
     (la, lb.max(la))
 }
 
-/// Debug gate: set RUSTPAD_DEBUG=1 to echo [dbg] input/focus diagnostics to stderr.
+/// Debug gate: only a truthy RUSTPAD_DEBUG value (1/true/yes/on, case-insensitive)
+/// echoes [dbg] input/focus diagnostics to stderr; anything else leaves it off.
 fn dbg_on() -> bool {
-    std::env::var_os("RUSTPAD_DEBUG").is_some()
+    std::env::var("RUSTPAD_DEBUG")
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
 }
 
 fn indent_lines(tab: &mut Tab) {
